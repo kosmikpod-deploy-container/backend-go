@@ -1,0 +1,15 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Binaries & Build Artifacts
+bin/
+*.exe
+server
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
