@@ -4,9 +4,9 @@
 .env.*.local
 
 # Binaries & Build Artifacts
-bin/
+/bin/
 *.exe
-server
+/server
 
 # OS / IDE
 .DS_Store

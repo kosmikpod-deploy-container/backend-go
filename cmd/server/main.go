@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
+	docker "github.com/moby/moby/client"
+
+	"kosmikpod/internal/auth"
+	"kosmikpod/internal/config"
+	"kosmikpod/internal/database"
+	"kosmikpod/internal/health"
+	"kosmikpod/migrations"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pgPool, err := database.NewPostgres(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("connect postgres: %v", err)
+	}
+	defer pgPool.Close()
+
+	if err := database.RunMigrations(ctx, pgPool, migrations.FS); err != nil {
+		log.Fatalf("run migrations: %v", err)
+	}
+	log.Println("database migrations applied")
+
+	redisClient, err := database.NewRedis(ctx, cfg.RedisURL)
+	if err != nil {
+		log.Fatalf("connect redis: %v", err)
+	}
+	defer func() { _ = redisClient.Close() }()
+
+	var dockerCheck health.Checker
+	if dockerClient, derr := docker.New(docker.FromEnv); derr != nil {
+		log.Printf("warning: docker client init failed (container deploy disabled until daemon available): %v", derr)
+	} else {
+		defer func() { _ = dockerClient.Close() }()
+		dockerCheck = func(probeCtx context.Context) error {
+			_, perr := dockerClient.Ping(probeCtx, docker.PingOptions{})
+			return perr
+		}
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.RealIP)
+	r.Use(middleware.Logger)
+	r.Use(middleware.Recoverer)
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   cfg.CORSAllowedOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Api-Key"},
+		ExposedHeaders:   []string{"Link"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
+
+	healthHandler := health.NewHandler(
+		func(probeCtx context.Context) error { return pgPool.Ping(probeCtx) },
+		func(probeCtx context.Context) error { return redisClient.Ping(probeCtx).Err() },
+		dockerCheck,
+	)
+	r.Get("/health", healthHandler.ServeHTTP)
+
+	tokenManager := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour)
+	authService := auth.NewService(pgPool, redisClient, tokenManager)
+	authHandler := auth.NewHandler(authService, tokenManager)
+
+	r.Route("/api/auth", func(ar chi.Router) {
+		ar.Post("/register", authHandler.Register)
+		ar.Post("/login", authHandler.Login)
+		ar.Group(func(protected chi.Router) {
+			protected.Use(authHandler.RequireAuth)
+			protected.Post("/logout", authHandler.Logout)
+			protected.Get("/me", authHandler.Me)
+		})
+	})
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("KOSMIKPOD backend listening on http://localhost:%s (%s)", cfg.Port, cfg.AppEnv)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("shutting down server...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+}
