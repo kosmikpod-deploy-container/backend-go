@@ -19,6 +19,7 @@ import (
 	"kosmikpod/internal/ai"
 	"kosmikpod/internal/auth"
 	"kosmikpod/internal/config"
+	"kosmikpod/internal/containers"
 	"kosmikpod/internal/database"
 	"kosmikpod/internal/health"
 	"kosmikpod/internal/wallet"
@@ -52,7 +53,8 @@ func main() {
 	defer func() { _ = redisClient.Close() }()
 
 	var dockerCheck health.Checker
-	if dockerClient, derr := docker.New(docker.FromEnv); derr != nil {
+	dockerClient, derr := docker.New(docker.FromEnv)
+	if derr != nil {
 		log.Printf("warning: docker client init failed (container deploy disabled until daemon available): %v", derr)
 	} else {
 		defer func() { _ = dockerClient.Close() }()
@@ -148,6 +150,20 @@ func main() {
 		ar.Post("/keys", aiHandler.CreateKey)
 		ar.Delete("/keys/{keyID}", aiHandler.RevokeKey)
 		ar.Post("/chat", aiHandler.PlaygroundChat)
+	})
+
+	dockerRuntime := containers.NewDockerRuntime(dockerClient)
+	containerService := containers.NewService(pgPool, dockerRuntime, cfg.PublicContainerURL)
+	containerHandler := containers.NewHandler(containerService)
+
+	r.Group(func(protected chi.Router) {
+		protected.Use(authHandler.RequireAuth)
+		protected.Get("/api/containers/overview", containerHandler.GetOverview)
+		protected.Post("/api/containers", containerHandler.Deploy)
+		protected.Post("/api/containers/{id}/start", containerHandler.Start)
+		protected.Post("/api/containers/{id}/stop", containerHandler.Stop)
+		protected.Get("/api/containers/{id}/logs", containerHandler.Logs)
+		protected.Delete("/api/containers/{id}", containerHandler.Delete)
 	})
 
 	srv := &http.Server{
