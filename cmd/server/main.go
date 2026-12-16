@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/cors"
 	docker "github.com/moby/moby/client"
 
+	"kosmikpod/internal/admin"
 	"kosmikpod/internal/auth"
 	"kosmikpod/internal/config"
 	"kosmikpod/internal/database"
@@ -85,6 +86,16 @@ func main() {
 	authService := auth.NewService(pgPool, redisClient, tokenManager)
 	authHandler := auth.NewHandler(authService, tokenManager)
 
+	if cfg.SeedDemoAccounts {
+		if err := authService.EnsureSeedAccount(ctx, "Admin KosmikPod", cfg.DemoAdminEmail, cfg.DemoAdminPassword, "admin", 500_000); err != nil {
+			log.Fatalf("seed admin account: %v", err)
+		}
+		if err := authService.EnsureSeedAccount(ctx, "User Demo KosmikPod", cfg.DemoUserEmail, cfg.DemoUserPassword, "user", 100_000); err != nil {
+			log.Fatalf("seed user account: %v", err)
+		}
+		log.Printf("demo accounts ready (admin=%s, user=%s)", cfg.DemoAdminEmail, cfg.DemoUserEmail)
+	}
+
 	r.Route("/api/auth", func(ar chi.Router) {
 		ar.Post("/register", authHandler.Register)
 		ar.Post("/login", authHandler.Login)
@@ -114,6 +125,13 @@ func main() {
 		if allowLocalSim {
 			protected.Post("/api/topups/{orderID}/simulate-paid", walletHandler.SimulateTopupPaid)
 		}
+	})
+
+	adminHandler := admin.NewHandler(pgPool)
+	r.Route("/api/admin", func(ar chi.Router) {
+		ar.Use(authHandler.RequireAuth)
+		ar.Use(authHandler.RequireAdmin)
+		ar.Get("/overview", adminHandler.Overview)
 	})
 
 	srv := &http.Server{

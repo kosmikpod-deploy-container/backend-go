@@ -37,6 +37,7 @@ type User struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
 	Email      string    `json:"email"`
+	Role       string    `json:"role"`
 	BalanceIDR int64     `json:"balance_idr"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -84,11 +85,11 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (*
 
 	var u User
 	err = s.db.QueryRow(ctx, `
-		INSERT INTO users (name, email, password_hash, balance_idr)
-		VALUES ($1, $2, $3, 0)
-		RETURNING id::text, name, email, balance_idr, created_at
+		INSERT INTO users (name, email, password_hash, role, balance_idr)
+		VALUES ($1, $2, $3, 'user', 0)
+		RETURNING id::text, name, email, role, balance_idr, created_at
 	`, cleanName, cleanEmail, string(hash)).Scan(
-		&u.ID, &u.Name, &u.Email, &u.BalanceIDR, &u.CreatedAt,
+		&u.ID, &u.Name, &u.Email, &u.Role, &u.BalanceIDR, &u.CreatedAt,
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -98,7 +99,7 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (*
 		return nil, fmt.Errorf("insert user: %w", err)
 	}
 
-	token, _, _, err := s.tokens.Issue(u.ID)
+	token, _, _, err := s.tokens.Issue(u.ID, u.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -124,10 +125,10 @@ func (s *Service) Login(ctx context.Context, clientIP, email, password string) (
 	var u User
 	var passwordHash string
 	err := s.db.QueryRow(ctx, `
-		SELECT id::text, name, email, password_hash, balance_idr, created_at
+		SELECT id::text, name, email, role, password_hash, balance_idr, created_at
 		FROM users
 		WHERE email = $1
-	`, cleanEmail).Scan(&u.ID, &u.Name, &u.Email, &passwordHash, &u.BalanceIDR, &u.CreatedAt)
+	`, cleanEmail).Scan(&u.ID, &u.Name, &u.Email, &u.Role, &passwordHash, &u.BalanceIDR, &u.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.recordLoginFailure(ctx, failKey)
@@ -145,7 +146,7 @@ func (s *Service) Login(ctx context.Context, clientIP, email, password string) (
 		_ = s.redis.Del(ctx, failKey).Err()
 	}
 
-	token, _, _, err := s.tokens.Issue(u.ID)
+	token, _, _, err := s.tokens.Issue(u.ID, u.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -181,10 +182,10 @@ func (s *Service) IsBlacklisted(ctx context.Context, jti string) (bool, error) {
 func (s *Service) Me(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.db.QueryRow(ctx, `
-		SELECT id::text, name, email, balance_idr, created_at
+		SELECT id::text, name, email, role, balance_idr, created_at
 		FROM users
 		WHERE id = $1::uuid
-	`, userID).Scan(&u.ID, &u.Name, &u.Email, &u.BalanceIDR, &u.CreatedAt)
+	`, userID).Scan(&u.ID, &u.Name, &u.Email, &u.Role, &u.BalanceIDR, &u.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -192,6 +193,67 @@ func (s *Service) Me(ctx context.Context, userID string) (*User, error) {
 		return nil, fmt.Errorf("query user profile: %w", err)
 	}
 	return &u, nil
+}
+
+// EnsureSeedAccount idempotently creates or aligns role for a development/demo account.
+func (s *Service) EnsureSeedAccount(ctx context.Context, name, email, password, role string, initialBalanceIDR int64) error {
+	cleanEmail := normalizeEmail(email)
+	cleanName := strings.TrimSpace(name)
+	if cleanEmail == "" || len(password) < minPasswordLength {
+		return fmt.Errorf("%w: seed account credentials invalid", ErrInvalidInput)
+	}
+	if role != "admin" && role != "user" {
+		return fmt.Errorf("%w: invalid role %q", ErrInvalidInput, role)
+	}
+	if initialBalanceIDR < 0 {
+		initialBalanceIDR = 0
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin seed tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var existingID, existingRole string
+	err = tx.QueryRow(ctx, `SELECT id::text, role FROM users WHERE email = $1 FOR UPDATE`, cleanEmail).Scan(&existingID, &existingRole)
+	if err == nil {
+		if existingRole != role {
+			if _, uerr := tx.Exec(ctx, `UPDATE users SET role = $1 WHERE id = $2::uuid`, role, existingID); uerr != nil {
+				return fmt.Errorf("update seed role: %w", uerr)
+			}
+		}
+		return tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("query seed account: %w", err)
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash seed password: %w", err)
+	}
+
+	var userID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO users (name, email, password_hash, role, balance_idr)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id::text
+	`, cleanName, cleanEmail, string(hash), role, initialBalanceIDR).Scan(&userID)
+	if err != nil {
+		return fmt.Errorf("insert seed user: %w", err)
+	}
+
+	if initialBalanceIDR > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO wallet_transactions (user_id, type, source, amount_idr, balance_after, reference_id, description)
+			VALUES ($1::uuid, 'credit', 'topup', $2, $2, 'SEED-INIT', 'Saldo awal akun demo')
+		`, userID, initialBalanceIDR); err != nil {
+			return fmt.Errorf("insert seed wallet tx: %w", err)
+		}
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (s *Service) recordLoginFailure(ctx context.Context, failKey string) {

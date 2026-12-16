@@ -11,6 +11,7 @@ import (
 
 // Claims represents the JWT payload issued by KOSMIKPOD.
 type Claims struct {
+	Role string `json:"role"`
 	jwt.RegisteredClaims
 }
 
@@ -28,13 +29,17 @@ func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 	}
 }
 
-// Issue creates a signed JWT for the given user ID and returns the token, JTI, and expiration.
-func (m *TokenManager) Issue(userID string) (string, string, time.Time, error) {
+// Issue creates a signed JWT for the given user ID and role, returning token, JTI, and expiration.
+func (m *TokenManager) Issue(userID, role string) (string, string, time.Time, error) {
 	now := time.Now().UTC()
 	exp := now.Add(m.ttl)
 	jti := uuid.NewString()
+	if role == "" {
+		role = "user"
+	}
 
 	claims := Claims{
+		Role: role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			ID:        jti,
@@ -66,6 +71,9 @@ func (m *TokenManager) Verify(tokenString string) (*Claims, error) {
 	}
 	if !parsed.Valid || claims.Subject == "" {
 		return nil, errors.New("invalid token claims")
+	}
+	if claims.Role == "" {
+		claims.Role = "user"
 	}
 	return claims, nil
 }

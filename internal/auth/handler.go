@@ -163,6 +163,18 @@ func (h *Handler) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// RequireAdmin enforces that the authenticated JWT belongs to an admin user.
+func (h *Handler) RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := ClaimsFromContext(r.Context())
+		if !ok || claims.Role != "admin" {
+			writeError(w, http.StatusForbidden, "akses ditolak: khusus admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func handleAuthError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidInput):

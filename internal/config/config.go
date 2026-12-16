@@ -24,6 +24,12 @@ type Config struct {
 	SumopodPayWebhookSecret string
 	SumopodPayWebhookToken  string
 
+	SeedDemoAccounts  bool
+	DemoAdminEmail    string
+	DemoAdminPassword string
+	DemoUserEmail     string
+	DemoUserPassword  string
+
 	GroqAPIKey       string
 	GeminiAPIKey     string
 	OpenRouterAPIKey string
@@ -45,6 +51,11 @@ func Load() (*Config, error) {
 		SumopodPayAPIKey:        os.Getenv("SUMOPOD_PAY_API_KEY"),
 		SumopodPayWebhookSecret: os.Getenv("SUMOPOD_PAY_WEBHOOK_SECRET"),
 		SumopodPayWebhookToken:  os.Getenv("SUMOPOD_PAY_WEBHOOK_TOKEN"),
+		SeedDemoAccounts:        strings.EqualFold(getEnv("SEED_DEMO_ACCOUNTS", "false"), "true"),
+		DemoAdminEmail:          getEnv("DEMO_ADMIN_EMAIL", "admin@kosmikpod.dev"),
+		DemoAdminPassword:       getEnv("DEMO_ADMIN_PASSWORD", "AdminKosmik123!"),
+		DemoUserEmail:           getEnv("DEMO_USER_EMAIL", "user@kosmikpod.dev"),
+		DemoUserPassword:        getEnv("DEMO_USER_PASSWORD", "UserKosmik123!"),
 		GroqAPIKey:              os.Getenv("GROQ_API_KEY"),
 		GeminiAPIKey:            os.Getenv("GEMINI_API_KEY"),
 		OpenRouterAPIKey:        os.Getenv("OPENROUTER_API_KEY"),

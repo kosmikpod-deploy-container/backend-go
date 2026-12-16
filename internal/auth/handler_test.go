@@ -23,7 +23,7 @@ func (f *fakeAuthService) Register(_ context.Context, name, email, _ string) (*A
 	}
 	return &AuthResult{
 		Token: "tok-register",
-		User:  User{ID: "u-1", Name: name, Email: email, BalanceIDR: 0},
+		User:  User{ID: "u-1", Name: name, Email: email, Role: "user", BalanceIDR: 0},
 	}, nil
 }
 
@@ -33,7 +33,7 @@ func (f *fakeAuthService) Login(_ context.Context, _, email, _ string) (*AuthRes
 	}
 	return &AuthResult{
 		Token: "tok-login",
-		User:  User{ID: "u-1", Name: "Aria", Email: email, BalanceIDR: 50000},
+		User:  User{ID: "u-1", Name: "Aria", Email: email, Role: "user", BalanceIDR: 50000},
 	}, nil
 }
 
@@ -58,7 +58,7 @@ func (f *fakeAuthService) Me(_ context.Context, _ string) (*User, error) {
 
 func TestTokenManagerIssueAndVerify(t *testing.T) {
 	tm := NewTokenManager("super-secret-jwt-key-12345", time.Hour)
-	token, jti, exp, err := tm.Issue("user-123")
+	token, jti, exp, err := tm.Issue("user-123", "admin")
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestTokenManagerIssueAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify token: %v", err)
 	}
-	if claims.Subject != "user-123" || claims.ID != jti {
+	if claims.Subject != "user-123" || claims.ID != jti || claims.Role != "admin" {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
@@ -84,11 +84,11 @@ func TestAuthMiddlewareAndLogoutFlow(t *testing.T) {
 	tm := NewTokenManager("super-secret-jwt-key-12345", time.Hour)
 	svc := &fakeAuthService{
 		blacklisted: map[string]bool{},
-		user:        &User{ID: "user-123", Name: "Budi", Email: "budi@kosmikpod.id", BalanceIDR: 25000},
+		user:        &User{ID: "user-123", Name: "Budi", Email: "budi@kosmikpod.id", Role: "user", BalanceIDR: 25000},
 	}
 	h := NewHandler(svc, tm)
 
-	token, _, _, err := tm.Issue("user-123")
+	token, _, _, err := tm.Issue("user-123", "user")
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -143,5 +143,33 @@ func TestRegisterAndLoginErrorStatusMapping(t *testing.T) {
 	h.Login(recLogin, httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(loginBody)))
 	if recLogin.Code != http.StatusTooManyRequests {
 		t.Fatalf("got %d, want 429", recLogin.Code)
+	}
+}
+
+func TestRequireAdminMiddleware(t *testing.T) {
+	tm := NewTokenManager("super-secret-jwt-key-12345", time.Hour)
+	svc := &fakeAuthService{blacklisted: map[string]bool{}}
+	h := NewHandler(svc, tm)
+
+	protected := h.RequireAuth(h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	userTok, _, _, _ := tm.Issue("u-1", "user")
+	reqUser := httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil)
+	reqUser.Header.Set("Authorization", "Bearer "+userTok)
+	recUser := httptest.NewRecorder()
+	protected.ServeHTTP(recUser, reqUser)
+	if recUser.Code != http.StatusForbidden {
+		t.Fatalf("user role got %d, want 403", recUser.Code)
+	}
+
+	adminTok, _, _, _ := tm.Issue("a-1", "admin")
+	reqAdmin := httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil)
+	reqAdmin.Header.Set("Authorization", "Bearer "+adminTok)
+	recAdmin := httptest.NewRecorder()
+	protected.ServeHTTP(recAdmin, reqAdmin)
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("admin role got %d, want 200", recAdmin.Code)
 	}
 }
