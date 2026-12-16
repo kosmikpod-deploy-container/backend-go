@@ -34,9 +34,12 @@ REST API backend, authentication service, PostgreSQL schema migrations, and infr
 | `POST` | `/api/auth/login` | Public | Validates credentials with Redis rate limit, returns JWT |
 | `POST` | `/api/auth/logout` | Bearer JWT | Revokes current JWT `jti` in Redis until expiration |
 | `GET` | `/api/auth/me` | Bearer JWT | Returns current user profile and IDR balance |
+| `GET` | `/api/wallet` | Bearer JWT | Returns current IDR balance, recent orders, and ledger mutations |
+| `POST` | `/api/topups` | Bearer JWT | Creates pending QRIS top-up order (Sumopod Sandbox or local dev sim) |
+| `GET` | `/api/topups/{orderID}` | Bearer JWT | Polls current top-up order status |
+| `POST` | `/api/webhooks/sumopod-pay` | Svix / Token | Verifies raw-body signature and settles balance idempotently |
 
 ### Upcoming Modules (Roadmap)
-- **Stage 3 — Wallet & Top-Up:** Sumopod Managed Payment QRIS Sandbox integration & raw-body webhook signature verification.
 - **Stage 4 — AI Gateway:** OpenAI-compatible `/v1/chat/completions` router with SHA-256 API key auth and token metering.
 - **Stage 5 — Container Deployment:** Whitelisted Docker container provisioning, resource limits, and log streaming.
 

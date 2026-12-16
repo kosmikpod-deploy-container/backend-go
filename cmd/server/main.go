@@ -19,6 +19,7 @@ import (
 	"kosmikpod/internal/config"
 	"kosmikpod/internal/database"
 	"kosmikpod/internal/health"
+	"kosmikpod/internal/wallet"
 	"kosmikpod/migrations"
 )
 
@@ -92,6 +93,27 @@ func main() {
 			protected.Post("/logout", authHandler.Logout)
 			protected.Get("/me", authHandler.Me)
 		})
+	})
+
+	var payProvider wallet.PaymentProvider = wallet.LocalMockPaymentProvider{}
+	allowLocalSim := cfg.AppEnv == "development" && cfg.SumopodPayAPIKey == ""
+	if cfg.SumopodPayAPIKey != "" {
+		payProvider = wallet.NewSumopodClient(cfg.SumopodPayBaseURL, cfg.SumopodPayAPIKey)
+	} else {
+		log.Println("info: SUMOPOD_PAY_API_KEY belum diisi; menggunakan mode simulasi QRIS lokal (development)")
+	}
+	walletService := wallet.NewService(pgPool, payProvider, cfg.SumopodPayWebhookSecret, cfg.SumopodPayWebhookToken, allowLocalSim)
+	walletHandler := wallet.NewHandler(walletService)
+
+	r.Post("/api/webhooks/sumopod-pay", walletHandler.SumopodWebhook)
+	r.Group(func(protected chi.Router) {
+		protected.Use(authHandler.RequireAuth)
+		protected.Get("/api/wallet", walletHandler.GetWallet)
+		protected.Post("/api/topups", walletHandler.CreateTopup)
+		protected.Get("/api/topups/{orderID}", walletHandler.GetTopup)
+		if allowLocalSim {
+			protected.Post("/api/topups/{orderID}/simulate-paid", walletHandler.SimulateTopupPaid)
+		}
 	})
 
 	srv := &http.Server{

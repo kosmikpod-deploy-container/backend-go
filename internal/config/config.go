@@ -22,6 +22,7 @@ type Config struct {
 	SumopodPayBaseURL       string
 	SumopodPayAPIKey        string
 	SumopodPayWebhookSecret string
+	SumopodPayWebhookToken  string
 
 	GroqAPIKey       string
 	GeminiAPIKey     string
@@ -43,6 +44,7 @@ func Load() (*Config, error) {
 		SumopodPayBaseURL:       strings.TrimRight(getEnv("SUMOPOD_PAY_BASE_URL", "https://api-pay-sandbox.sumopod.com/api/v1"), "/"),
 		SumopodPayAPIKey:        os.Getenv("SUMOPOD_PAY_API_KEY"),
 		SumopodPayWebhookSecret: os.Getenv("SUMOPOD_PAY_WEBHOOK_SECRET"),
+		SumopodPayWebhookToken:  os.Getenv("SUMOPOD_PAY_WEBHOOK_TOKEN"),
 		GroqAPIKey:              os.Getenv("GROQ_API_KEY"),
 		GeminiAPIKey:            os.Getenv("GEMINI_API_KEY"),
 		OpenRouterAPIKey:        os.Getenv("OPENROUTER_API_KEY"),
