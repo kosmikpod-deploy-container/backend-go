@@ -16,6 +16,7 @@ import (
 	docker "github.com/moby/moby/client"
 
 	"kosmikpod/internal/admin"
+	"kosmikpod/internal/ai"
 	"kosmikpod/internal/auth"
 	"kosmikpod/internal/config"
 	"kosmikpod/internal/database"
@@ -70,7 +71,7 @@ func main() {
 		AllowedOrigins:   cfg.CORSAllowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Api-Key"},
-		ExposedHeaders:   []string{"Link"},
+		ExposedHeaders:   []string{"Link", "X-KosmikPod-Provider", "X-KosmikPod-Mode", "X-KosmikPod-Cost-IDR", "X-KosmikPod-Balance-After"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -132,6 +133,21 @@ func main() {
 		ar.Use(authHandler.RequireAuth)
 		ar.Use(authHandler.RequireAdmin)
 		ar.Get("/overview", adminHandler.Overview)
+	})
+
+	aiAllowLocalMock := cfg.AppEnv == "development"
+	aiRouter := ai.NewGatewayRouter(cfg.GroqAPIKey, cfg.GeminiAPIKey, cfg.OpenRouterAPIKey, aiAllowLocalMock)
+	aiService := ai.NewService(pgPool, aiRouter, cfg.GroqAPIKey, cfg.GeminiAPIKey, cfg.OpenRouterAPIKey, aiAllowLocalMock)
+	aiHandler := ai.NewHandler(aiService)
+
+	r.Get("/v1/models", aiHandler.ListOpenAIModels)
+	r.Post("/v1/chat/completions", aiHandler.OpenAIChatCompletions)
+	r.Route("/api/ai", func(ar chi.Router) {
+		ar.Use(authHandler.RequireAuth)
+		ar.Get("/overview", aiHandler.GetOverview)
+		ar.Post("/keys", aiHandler.CreateKey)
+		ar.Delete("/keys/{keyID}", aiHandler.RevokeKey)
+		ar.Post("/chat", aiHandler.PlaygroundChat)
 	})
 
 	srv := &http.Server{
