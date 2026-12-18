@@ -206,11 +206,12 @@ func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*TopupO
 }
 
 type webhookEnvelope struct {
-	Event   string `json:"event"`
-	OrderID string `json:"order_id"`
-	Status  string `json:"status"`
-	Amount  int64  `json:"amount"`
-	Data    struct {
+	Event     string `json:"event"`
+	EventType string `json:"event_type"`
+	OrderID   string `json:"order_id"`
+	Status    string `json:"status"`
+	Amount    int64  `json:"amount"`
+	Data      struct {
 		OrderID string `json:"order_id"`
 		Status  string `json:"status"`
 		Amount  int64  `json:"amount"`
@@ -229,6 +230,9 @@ func (s *Service) ProcessWebhook(ctx context.Context, headers http.Header, rawBo
 	}
 
 	eventName := strings.ToLower(strings.TrimSpace(payload.Event))
+	if eventName == "" {
+		eventName = strings.ToLower(strings.TrimSpace(payload.EventType))
+	}
 	orderID := strings.TrimSpace(payload.Data.OrderID)
 	if orderID == "" {
 		orderID = strings.TrimSpace(payload.OrderID)

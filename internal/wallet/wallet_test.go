@@ -65,6 +65,12 @@ func TestVerifyWebhookSvixAndToken(t *testing.T) {
 		t.Fatalf("expected valid token header, got %v", err)
 	}
 
+	// Real Sumopod flat event_type payload format with X-Webhook-Token
+	flatBody := []byte(`{"event_type":"payment.completed","payment_id":"pay_1","order_id":"KSM-2","amount":50000,"status":"completed"}`)
+	if err := verifyWebhookAt(hTok, flatBody, "", "whtok_secret_abc", now); err != nil {
+		t.Fatalf("expected valid flat Sumopod token webhook, got %v", err)
+	}
+
 	// Missing configured secrets must fail closed
 	if err := verifyWebhookAt(hTok, body, "", "", now); !errors.Is(err, ErrUnauthorizedWebhook) {
 		t.Fatalf("expected ErrUnauthorizedWebhook when no secret configured, got %v", err)
