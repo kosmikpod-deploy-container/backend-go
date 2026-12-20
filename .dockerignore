@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.git
+.github
+*.exe
+*.log
+*.test
+docker-compose.yml
+README.md

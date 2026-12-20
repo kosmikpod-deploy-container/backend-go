@@ -55,8 +55,17 @@ func NewRedis(ctx context.Context, redisURL string) (*redis.Client, error) {
 	return client, nil
 }
 
-// RunMigrations executes all embedded *.sql files in lexical order.
+// RunMigrations applies unapplied embedded *.sql files once each inside transactions tracked by schema_migrations.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, sqlFS fs.FS) error {
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version    TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)
+	`); err != nil {
+		return fmt.Errorf("ensure schema_migrations table: %w", err)
+	}
+
 	entries, err := fs.ReadDir(sqlFS, ".")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)
@@ -71,12 +80,33 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, sqlFS fs.FS) error {
 	sort.Strings(files)
 
 	for _, name := range files {
+		var alreadyApplied bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&alreadyApplied); err != nil {
+			return fmt.Errorf("check migration %s: %w", name, err)
+		}
+		if alreadyApplied {
+			continue
+		}
+
 		raw, err := fs.ReadFile(sqlFS, name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		if _, err := pool.Exec(ctx, string(raw)); err != nil {
+
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx, string(raw)); err != nil {
+			_ = tx.Rollback(ctx)
 			return fmt.Errorf("execute migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: %w", name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit migration %s: %w", name, err)
 		}
 	}
 
