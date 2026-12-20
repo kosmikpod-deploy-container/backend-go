@@ -18,9 +18,10 @@ import (
 
 // ProviderPayment represents checkout info returned by a QRIS payment provider.
 type ProviderPayment struct {
-	PaymentLinkURL string
-	PaymentCode    string
-	SandboxMode    string
+	PaymentLinkURL  string
+	PaymentCode     string
+	PaymentCodeType string
+	SandboxMode     string
 }
 
 // PaymentProvider creates QRIS checkout requests against a payment backend.
@@ -88,11 +89,13 @@ func (c *SumopodClient) CreateQRIS(ctx context.Context, orderID string, amountID
 	}
 
 	var parsed struct {
-		PaymentLinkURL string `json:"payment_link_url"`
-		PaymentCode    string `json:"payment_code"`
-		Data           struct {
-			PaymentLinkURL string `json:"payment_link_url"`
-			PaymentCode    string `json:"payment_code"`
+		PaymentLinkURL  string `json:"payment_link_url"`
+		PaymentCode     string `json:"payment_code"`
+		PaymentCodeType string `json:"payment_code_type"`
+		Data            struct {
+			PaymentLinkURL  string `json:"payment_link_url"`
+			PaymentCode     string `json:"payment_code"`
+			PaymentCodeType string `json:"payment_code_type"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
@@ -107,14 +110,26 @@ func (c *SumopodClient) CreateQRIS(ctx context.Context, orderID string, amountID
 	if code == "" {
 		code = parsed.Data.PaymentCode
 	}
+	codeType := strings.TrimSpace(parsed.PaymentCodeType)
+	if codeType == "" {
+		codeType = strings.TrimSpace(parsed.Data.PaymentCodeType)
+	}
+	if codeType == "" && code != "" {
+		if strings.HasPrefix(code, "000201") {
+			codeType = "QRIS_EMV"
+		} else {
+			codeType = "QR_TEXT"
+		}
+	}
 	if link == "" && code == "" {
 		return nil, fmt.Errorf("%w: payment_link_url and payment_code missing in response", ErrPaymentGateway)
 	}
 
 	return &ProviderPayment{
-		PaymentLinkURL: link,
-		PaymentCode:    code,
-		SandboxMode:    c.Mode(),
+		PaymentLinkURL:  link,
+		PaymentCode:     code,
+		PaymentCodeType: codeType,
+		SandboxMode:     c.Mode(),
 	}, nil
 }
 
@@ -130,9 +145,10 @@ func (LocalMockPaymentProvider) Mode() string {
 func (LocalMockPaymentProvider) CreateQRIS(_ context.Context, orderID string, amountIDR int64) (*ProviderPayment, error) {
 	code := fmt.Sprintf("00020101021226590014ID.KOSMIKPOD.WW520459995303360540%d5802ID5909KOSMIKPOD6007JAKARTA6220%s6304DEV0", amountIDR, orderID)
 	return &ProviderPayment{
-		PaymentLinkURL: "",
-		PaymentCode:    code,
-		SandboxMode:    "local_mock",
+		PaymentLinkURL:  "",
+		PaymentCode:     code,
+		PaymentCodeType: "QRIS_EMV",
+		SandboxMode:     "local_mock",
 	}, nil
 }
 

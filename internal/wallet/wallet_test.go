@@ -94,7 +94,7 @@ func TestSumopodClientCreateQRIS(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"payment_link_url":"https://pay-sandbox.sumopod.com/p/123","payment_code":"000201QRIS"}}`))
+		_, _ = w.Write([]byte(`{"payment_link_url":"https://pay-sandbox.sumopod.com/pay/123","payment_code":"2d6db971","payment_code_type":"QR_TEXT"}`))
 	}))
 	defer srv.Close()
 
@@ -103,8 +103,23 @@ func TestSumopodClientCreateQRIS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQRIS failed: %v", err)
 	}
-	if res.PaymentLinkURL != "https://pay-sandbox.sumopod.com/p/123" || res.PaymentCode != "000201QRIS" {
+	if res.PaymentLinkURL != "https://pay-sandbox.sumopod.com/pay/123" || res.PaymentCode != "2d6db971" || res.PaymentCodeType != "QR_TEXT" {
 		t.Fatalf("unexpected response: %+v", res)
+	}
+}
+
+func TestValidateWebhookAmount(t *testing.T) {
+	if err := validateWebhookAmount(50000, 50000); err != nil {
+		t.Fatalf("expected matching amount to pass, got %v", err)
+	}
+	if err := validateWebhookAmount(0, 50000); err != nil {
+		t.Fatalf("expected omitted amount (0) to pass, got %v", err)
+	}
+	if err := validateWebhookAmount(-100, 50000); !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected negative amount to fail with ErrInvalidAmount, got %v", err)
+	}
+	if err := validateWebhookAmount(10000, 50000); !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected mismatched amount to fail with ErrInvalidAmount, got %v", err)
 	}
 }
 

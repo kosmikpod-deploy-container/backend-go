@@ -22,23 +22,25 @@ const (
 
 // TopupOrder represents a QRIS top-up order stored in topup_orders.
 type TopupOrder struct {
-	ID             string     `json:"id"`
-	OrderID        string     `json:"order_id"`
-	AmountIDR      int64      `json:"amount_idr"`
-	Status         string     `json:"status"`
-	PaymentLinkURL string     `json:"payment_link_url,omitempty"`
-	PaymentCode    string     `json:"payment_code,omitempty"`
-	PaidAt         *time.Time `json:"paid_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	SandboxMode    string     `json:"sandbox_mode"`
+	ID              string     `json:"id"`
+	OrderID         string     `json:"order_id"`
+	AmountIDR       int64      `json:"amount_idr"`
+	Status          string     `json:"status"`
+	PaymentLinkURL  string     `json:"payment_link_url,omitempty"`
+	PaymentCode     string     `json:"payment_code,omitempty"`
+	PaymentCodeType string     `json:"payment_code_type,omitempty"`
+	PaidAt          *time.Time `json:"paid_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	SandboxMode     string     `json:"sandbox_mode"`
 }
 
 // WalletSummary combines the user's current IDR balance, recent ledger transactions, and recent orders.
 type WalletSummary struct {
-	BalanceIDR   int64         `json:"balance_idr"`
-	SandboxMode  string        `json:"sandbox_mode"`
-	Transactions []Transaction `json:"transactions"`
-	Orders       []TopupOrder  `json:"orders"`
+	BalanceIDR        int64         `json:"balance_idr"`
+	SandboxMode       string        `json:"sandbox_mode"`
+	WebhookConfigured bool          `json:"webhook_configured"`
+	Transactions      []Transaction `json:"transactions"`
+	Orders            []TopupOrder  `json:"orders"`
 }
 
 // Service manages wallet balances, Sumopod QRIS top-up creation, and webhook settlement.
@@ -98,7 +100,8 @@ func (s *Service) GetSummary(ctx context.Context, userID string) (*WalletSummary
 
 	ordRows, err := s.db.Query(ctx, `
 		SELECT id::text, order_id, amount_idr, status,
-		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''), paid_at, created_at
+		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''),
+		       COALESCE(payment_code_type, ''), sandbox_mode, paid_at, created_at
 		FROM topup_orders
 		WHERE user_id = $1::uuid
 		ORDER BY created_at DESC
@@ -115,22 +118,24 @@ func (s *Service) GetSummary(ctx context.Context, userID string) (*WalletSummary
 		var o TopupOrder
 		if err := ordRows.Scan(
 			&o.ID, &o.OrderID, &o.AmountIDR, &o.Status,
-			&o.PaymentLinkURL, &o.PaymentCode, &o.PaidAt, &o.CreatedAt,
+			&o.PaymentLinkURL, &o.PaymentCode, &o.PaymentCodeType, &o.SandboxMode, &o.PaidAt, &o.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan order: %w", err)
 		}
-		o.SandboxMode = mode
 		orders = append(orders, o)
 	}
 	if err := ordRows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate orders: %w", err)
 	}
 
+	webhookConfigured := strings.TrimSpace(s.webhookSecret) != "" || strings.TrimSpace(s.webhookToken) != ""
+
 	return &WalletSummary{
-		BalanceIDR:   balance,
-		SandboxMode:  mode,
-		Transactions: txs,
-		Orders:       orders,
+		BalanceIDR:        balance,
+		SandboxMode:       mode,
+		WebhookConfigured: webhookConfigured,
+		Transactions:      txs,
+		Orders:            orders,
 	}, nil
 }
 
@@ -147,11 +152,12 @@ func (s *Service) CreateTopup(ctx context.Context, userID string, amountIDR int6
 
 	var id string
 	var createdAt time.Time
+	providerMode := s.provider.Mode()
 	err = s.db.QueryRow(ctx, `
-		INSERT INTO topup_orders (user_id, order_id, amount_idr, status)
-		VALUES ($1::uuid, $2, $3, 'pending')
+		INSERT INTO topup_orders (user_id, order_id, amount_idr, status, sandbox_mode)
+		VALUES ($1::uuid, $2, $3, 'pending', $4)
 		RETURNING id::text, created_at
-	`, userID, orderID, amountIDR).Scan(&id, &createdAt)
+	`, userID, orderID, amountIDR, providerMode).Scan(&id, &createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("insert pending topup order: %w", err)
 	}
@@ -164,22 +170,23 @@ func (s *Service) CreateTopup(ctx context.Context, userID string, amountIDR int6
 
 	_, err = s.db.Exec(ctx, `
 		UPDATE topup_orders
-		SET payment_link_url = NULLIF($1, ''), payment_code = NULLIF($2, '')
-		WHERE id = $3::uuid
-	`, payment.PaymentLinkURL, payment.PaymentCode, id)
+		SET payment_link_url = NULLIF($1, ''), payment_code = NULLIF($2, ''), payment_code_type = NULLIF($3, ''), sandbox_mode = $4
+		WHERE id = $5::uuid
+	`, payment.PaymentLinkURL, payment.PaymentCode, payment.PaymentCodeType, payment.SandboxMode, id)
 	if err != nil {
 		return nil, fmt.Errorf("update topup payment details: %w", err)
 	}
 
 	return &TopupOrder{
-		ID:             id,
-		OrderID:        orderID,
-		AmountIDR:      amountIDR,
-		Status:         "pending",
-		PaymentLinkURL: payment.PaymentLinkURL,
-		PaymentCode:    payment.PaymentCode,
-		CreatedAt:      createdAt,
-		SandboxMode:    payment.SandboxMode,
+		ID:              id,
+		OrderID:         orderID,
+		AmountIDR:       amountIDR,
+		Status:          "pending",
+		PaymentLinkURL:  payment.PaymentLinkURL,
+		PaymentCode:     payment.PaymentCode,
+		PaymentCodeType: payment.PaymentCodeType,
+		CreatedAt:       createdAt,
+		SandboxMode:     payment.SandboxMode,
 	}, nil
 }
 
@@ -188,12 +195,13 @@ func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*TopupO
 	var o TopupOrder
 	err := s.db.QueryRow(ctx, `
 		SELECT id::text, order_id, amount_idr, status,
-		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''), paid_at, created_at
+		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''),
+		       COALESCE(payment_code_type, ''), sandbox_mode, paid_at, created_at
 		FROM topup_orders
 		WHERE order_id = $1 AND user_id = $2::uuid
 	`, strings.TrimSpace(orderID), userID).Scan(
 		&o.ID, &o.OrderID, &o.AmountIDR, &o.Status,
-		&o.PaymentLinkURL, &o.PaymentCode, &o.PaidAt, &o.CreatedAt,
+		&o.PaymentLinkURL, &o.PaymentCode, &o.PaymentCodeType, &o.SandboxMode, &o.PaidAt, &o.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -201,7 +209,6 @@ func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*TopupO
 		}
 		return nil, fmt.Errorf("query topup order: %w", err)
 	}
-	o.SandboxMode = s.provider.Mode()
 	return &o, nil
 }
 
@@ -240,6 +247,10 @@ func (s *Service) ProcessWebhook(ctx context.Context, headers http.Header, rawBo
 	statusStr := strings.ToLower(strings.TrimSpace(payload.Data.Status))
 	if statusStr == "" {
 		statusStr = strings.ToLower(strings.TrimSpace(payload.Status))
+	}
+	payloadAmount := payload.Data.Amount
+	if payloadAmount == 0 {
+		payloadAmount = payload.Amount
 	}
 
 	// Sumopod dashboard "Save & Test" sends test events without a real order_id.
@@ -281,6 +292,9 @@ func (s *Service) ProcessWebhook(ctx context.Context, headers http.Header, rawBo
 
 	switch {
 	case eventName == "payment.completed" || statusStr == "completed" || statusStr == "paid" || statusStr == "settled":
+		if err := validateWebhookAmount(payloadAmount, amountIDR); err != nil {
+			return false, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE topup_orders SET status = 'paid', paid_at = now() WHERE id = $1::uuid`, id); err != nil {
 			return false, fmt.Errorf("mark order paid: %w", err)
 		}
@@ -322,19 +336,23 @@ func (s *Service) SimulatePaid(ctx context.Context, userID, orderID string) (*To
 	var o TopupOrder
 	err = tx.QueryRow(ctx, `
 		SELECT id::text, order_id, amount_idr, status,
-		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''), paid_at, created_at
+		       COALESCE(payment_link_url, ''), COALESCE(payment_code, ''),
+		       COALESCE(payment_code_type, ''), sandbox_mode, paid_at, created_at
 		FROM topup_orders
 		WHERE order_id = $1 AND user_id = $2::uuid
 		FOR UPDATE
 	`, strings.TrimSpace(orderID), userID).Scan(
 		&o.ID, &o.OrderID, &o.AmountIDR, &o.Status,
-		&o.PaymentLinkURL, &o.PaymentCode, &o.PaidAt, &o.CreatedAt,
+		&o.PaymentLinkURL, &o.PaymentCode, &o.PaymentCodeType, &o.SandboxMode, &o.PaidAt, &o.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrOrderNotFound
 		}
 		return nil, fmt.Errorf("lock order for simulation: %w", err)
+	}
+	if o.SandboxMode != "local_mock" {
+		return nil, fmt.Errorf("%w: simulasi lokal hanya berlaku untuk tagihan mode local_mock", ErrSimulationDisabled)
 	}
 
 	if o.Status != "paid" {
@@ -354,8 +372,17 @@ func (s *Service) SimulatePaid(ctx context.Context, userID, orderID string) (*To
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit simulate tx: %w", err)
 	}
-	o.SandboxMode = s.provider.Mode()
 	return &o, nil
+}
+
+func validateWebhookAmount(payloadAmount, expectedAmount int64) error {
+	if payloadAmount < 0 {
+		return fmt.Errorf("%w: nominal webhook tidak valid (%d)", ErrInvalidAmount, payloadAmount)
+	}
+	if payloadAmount > 0 && payloadAmount != expectedAmount {
+		return fmt.Errorf("%w: nominal webhook (%d) tidak cocok dengan tagihan (%d)", ErrInvalidAmount, payloadAmount, expectedAmount)
+	}
+	return nil
 }
 
 func generateOrderID() (string, error) {
