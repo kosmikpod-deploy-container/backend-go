@@ -223,3 +223,26 @@ func TestOpenAICompatibleEndpointsAndErrors(t *testing.T) {
 		t.Fatalf("expected KosmikPod billing headers, got %+v", okRec.Header())
 	}
 }
+
+func TestValidateAndDefaultOptions(t *testing.T) {
+	req := ChatCompletionRequest{Model: "kosmik-fast"}
+	if err := validateAndDefaultOptions(&req); err != nil {
+		t.Fatalf("expected nil options to pass, got %v", err)
+	}
+	if req.MaxTokens == nil || *req.MaxTokens != defaultMaxTokens {
+		t.Fatalf("expected defaultMaxTokens %d, got %v", defaultMaxTokens, req.MaxTokens)
+	}
+
+	tooHigh := 99999
+	if err := validateAndDefaultOptions(&ChatCompletionRequest{MaxTokens: &tooHigh}); !errors.Is(err, ErrInvalidChatRequest) {
+		t.Fatalf("expected too high max_tokens rejected, got %v", err)
+	}
+	zero := 0
+	if err := validateAndDefaultOptions(&ChatCompletionRequest{MaxTokens: &zero}); !errors.Is(err, ErrInvalidChatRequest) {
+		t.Fatalf("expected zero max_tokens rejected, got %v", err)
+	}
+	badTemp := 2.5
+	if err := validateAndDefaultOptions(&ChatCompletionRequest{Temperature: &badTemp}); !errors.Is(err, ErrInvalidChatRequest) {
+		t.Fatalf("expected out-of-range temperature rejected, got %v", err)
+	}
+}

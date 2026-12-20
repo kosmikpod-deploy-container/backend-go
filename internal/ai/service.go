@@ -17,7 +17,11 @@ import (
 	"kosmikpod/internal/wallet"
 )
 
-const maxActiveKeysPerUser = 20
+const (
+	maxActiveKeysPerUser = 20
+	defaultMaxTokens     = 1024
+	maxAllowedTokens     = 4096
+)
 
 var (
 	ErrInvalidKeyName     = errors.New("nama API key wajib diisi (1-60 karakter)")
@@ -249,6 +253,10 @@ func (s *Service) Chat(ctx context.Context, userID string, apiKeyID *string, req
 	}
 	req.Messages = cleanedMsgs
 
+	if err := validateAndDefaultOptions(&req); err != nil {
+		return nil, err
+	}
+
 	var validatedKeyID *string
 	if apiKeyID != nil && strings.TrimSpace(*apiKeyID) != "" {
 		cleanID := strings.TrimSpace(*apiKeyID)
@@ -270,13 +278,15 @@ func (s *Service) Chat(ctx context.Context, userID string, apiKeyID *string, req
 		validatedKeyID = &cleanID
 	}
 
-	// Pre-flight balance check before calling upstream AI provider.
+	// Pre-flight worst-case balance check before calling upstream AI provider.
 	var currentBalance int64
 	if err := s.db.QueryRow(ctx, `SELECT balance_idr FROM users WHERE id = $1::uuid`, userID).Scan(&currentBalance); err != nil {
 		return nil, fmt.Errorf("check balance before AI call: %w", err)
 	}
-	if currentBalance < model.MinChargeIDR {
-		return nil, fmt.Errorf("%w: saldo Anda Rp %d kurang dari minimal pemakaian AI Rp %d", wallet.ErrInsufficientBalance, currentBalance, model.MinChargeIDR)
+	estimatedPrompt := estimateMessagesTokens(req.Messages)
+	worstCaseCost := CalculateCostIDR(estimatedPrompt, *req.MaxTokens, model.PricePer1KIDR)
+	if currentBalance < worstCaseCost {
+		return nil, fmt.Errorf("%w: saldo Anda Rp %d belum cukup untuk estimasi maksimal Rp %d (max_tokens=%d)", wallet.ErrInsufficientBalance, currentBalance, worstCaseCost, *req.MaxTokens)
 	}
 
 	completion, usedProvider, execMode, err := s.executor.Execute(ctx, model, req)
@@ -380,6 +390,20 @@ func (s *Service) listUsageLogs(ctx context.Context, userID string) ([]UsageLog,
 		logs = append(logs, u)
 	}
 	return logs, rows.Err()
+}
+
+func validateAndDefaultOptions(req *ChatCompletionRequest) error {
+	if req.MaxTokens == nil {
+		def := defaultMaxTokens
+		req.MaxTokens = &def
+	} else if *req.MaxTokens < 1 || *req.MaxTokens > maxAllowedTokens {
+		return fmt.Errorf("%w: max_tokens harus antara 1 dan %d", ErrInvalidChatRequest, maxAllowedTokens)
+	}
+
+	if req.Temperature != nil && (*req.Temperature < 0 || *req.Temperature > 2) {
+		return fmt.Errorf("%w: temperature harus antara 0 dan 2", ErrInvalidChatRequest)
+	}
+	return nil
 }
 
 func validateMessages(msgs []ChatMessage) ([]ChatMessage, error) {

@@ -12,6 +12,7 @@ import (
 type Config struct {
 	Port               string
 	AppEnv             string
+	TrustProxyHeaders  bool
 	CORSAllowedOrigins []string
 	PublicContainerURL string
 
@@ -42,6 +43,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Port:                    getEnv("PORT", "8080"),
 		AppEnv:                  getEnv("APP_ENV", "development"),
+		TrustProxyHeaders:       strings.EqualFold(getEnv("TRUST_PROXY_HEADERS", "false"), "true"),
 		CORSAllowedOrigins:      splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173")),
 		PublicContainerURL:      strings.TrimRight(getEnv("PUBLIC_CONTAINER_HOST", "http://localhost"), "/"),
 		DatabaseURL:             os.Getenv("DATABASE_URL"),
@@ -64,7 +66,15 @@ func Load() (*Config, error) {
 	if cfg.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}
-	if len(cfg.JWTSecret) < 16 {
+	isProd := strings.EqualFold(cfg.AppEnv, "production")
+	if isProd {
+		if len(cfg.JWTSecret) < 32 {
+			return nil, fmt.Errorf("JWT_SECRET must be at least 32 characters in production")
+		}
+		if cfg.SeedDemoAccounts {
+			return nil, fmt.Errorf("SEED_DEMO_ACCOUNTS cannot be enabled in production")
+		}
+	} else if len(cfg.JWTSecret) < 16 {
 		return nil, fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
 

@@ -202,6 +202,11 @@ func (s *Service) Deploy(ctx context.Context, userID, templateID, rawName string
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var lockedUserID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
+		return nil, fmt.Errorf("lock user for deploy quota: %w", err)
+	}
+
 	var activeCount int
 	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*) FROM containers
@@ -250,6 +255,10 @@ func (s *Service) Deploy(ctx context.Context, userID, templateID, rawName string
 		WHERE id = $5::uuid
 	`, deployed.DockerID, deployed.HostPort, publicURL, deployed.Status, recordID)
 	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = s.runtime.Remove(cleanupCtx, deployed.DockerID)
+		cancel()
+		s.refundFailedDeploy(userID, recordID, tpl.CostIDR, cleanName)
 		return nil, fmt.Errorf("update deployed container metadata: %w", err)
 	}
 

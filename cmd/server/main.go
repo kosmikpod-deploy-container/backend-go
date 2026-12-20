@@ -22,6 +22,7 @@ import (
 	"kosmikpod/internal/containers"
 	"kosmikpod/internal/database"
 	"kosmikpod/internal/health"
+	"kosmikpod/internal/ratelimit"
 	"kosmikpod/internal/wallet"
 	"kosmikpod/migrations"
 )
@@ -66,7 +67,10 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	if cfg.TrustProxyHeaders {
+		r.Use(middleware.RealIP)
+		log.Println("info: TRUST_PROXY_HEADERS=true; mempercayai header IP reverse proxy")
+	}
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(cors.Handler(cors.Options{
@@ -89,7 +93,7 @@ func main() {
 	authService := auth.NewService(pgPool, redisClient, tokenManager)
 	authHandler := auth.NewHandler(authService, tokenManager)
 
-	if cfg.SeedDemoAccounts {
+	if cfg.SeedDemoAccounts && cfg.AppEnv != "production" {
 		if err := authService.EnsureSeedAccount(ctx, "Admin KosmikPod", cfg.DemoAdminEmail, cfg.DemoAdminPassword, "admin", 500_000); err != nil {
 			log.Fatalf("seed admin account: %v", err)
 		}
@@ -99,8 +103,27 @@ func main() {
 		log.Printf("demo accounts ready (admin=%s, user=%s)", cfg.DemoAdminEmail, cfg.DemoUserEmail)
 	}
 
+	registerLimiter := ratelimit.Middleware(redisClient, ratelimit.Options{
+		Prefix: "register",
+		Limit:  10,
+		Window: time.Minute,
+	})
+	aiPlaygroundLimiter := ratelimit.Middleware(redisClient, ratelimit.Options{
+		Prefix:    "ai_chat",
+		Limit:     30,
+		Window:    time.Minute,
+		KeyByAuth: true,
+	})
+	aiOpenAILimiter := ratelimit.Middleware(redisClient, ratelimit.Options{
+		Prefix:      "ai_v1",
+		Limit:       30,
+		Window:      time.Minute,
+		OpenAIError: true,
+		KeyByAuth:   true,
+	})
+
 	r.Route("/api/auth", func(ar chi.Router) {
-		ar.Post("/register", authHandler.Register)
+		ar.With(registerLimiter).Post("/register", authHandler.Register)
 		ar.Post("/login", authHandler.Login)
 		ar.Group(func(protected chi.Router) {
 			protected.Use(authHandler.RequireAuth)
@@ -143,13 +166,13 @@ func main() {
 	aiHandler := ai.NewHandler(aiService)
 
 	r.Get("/v1/models", aiHandler.ListOpenAIModels)
-	r.Post("/v1/chat/completions", aiHandler.OpenAIChatCompletions)
+	r.With(aiOpenAILimiter).Post("/v1/chat/completions", aiHandler.OpenAIChatCompletions)
 	r.Route("/api/ai", func(ar chi.Router) {
 		ar.Use(authHandler.RequireAuth)
 		ar.Get("/overview", aiHandler.GetOverview)
 		ar.Post("/keys", aiHandler.CreateKey)
 		ar.Delete("/keys/{keyID}", aiHandler.RevokeKey)
-		ar.Post("/chat", aiHandler.PlaygroundChat)
+		ar.With(aiPlaygroundLimiter).Post("/chat", aiHandler.PlaygroundChat)
 	})
 
 	dockerRuntime := containers.NewDockerRuntime(dockerClient)
@@ -170,6 +193,9 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           r,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
